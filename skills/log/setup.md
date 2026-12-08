@@ -12,6 +12,7 @@ A client is whoever the work is for. Each has a folder in the store (`$MYNA_HOME
    - `ticket-keys` without a tracker: the prefixes in recent branch names and commit subjects.
    - `repo <alias> <name>`: only when the user already has a short name for a repo.
    - `period` and `default` hours: ask. They come from the client's contract.
+   - `pr-items`: ask whether the invoice should list a PR once for each day it was worked on (`day`, the default) or once per billing period (`period`: later work and the merge go into its one item).
 
 Done when `myna where` names the client from that folder, and `myna config` shows the values.
 

@@ -293,13 +293,6 @@ func knownProject(items []indexed, key string, tickets []string) string {
 	return ""
 }
 
-func restAfterVerb(text string) string {
-	if _, rest, ok := strings.Cut(text, " "); ok {
-		return rest
-	}
-	return ""
-}
-
 func firstToken(text string) string { return strings.SplitN(text, " ", 2)[0] }
 
 func (e *Env) suggest(l *Log, client *Client, r [2]string, roots []string, cwdTop string) suggestResult {
@@ -351,17 +344,35 @@ func (e *Env) suggest(l *Log, client *Client, r [2]string, roots []string, cwdTo
 	} else {
 		for _, pr := range gh.merged {
 			d := prDraft(pr, "merged", "shipped")
+			// With pr-items = period, a PR has one item per billing period: when it was logged
+			// earlier in the period, the merge rewords that item instead of adding one.
+			periodFrom := safePeriod(pr.day, c)[0]
 			var sameDay []indexed
-			var shippedElsewhere *indexed
+			var shippedElsewhere, builtBefore *indexed
+			shippedBefore := false
 			for i, it := range items {
-				if it.Day == pr.day && contains(it.prs, d.key) {
-					sameDay = append(sameDay, it)
+				if !contains(it.prs, d.key) {
+					continue
 				}
-				if shippedElsewhere == nil && it.Day != pr.day && it.kind == "shipped" && contains(it.prs, d.key) {
+				if it.Day == pr.day {
+					sameDay = append(sameDay, it)
+					continue
+				}
+				if c.perPeriod() && it.Day < pr.day && it.Day >= periodFrom {
+					switch it.kind {
+					case "shipped":
+						shippedBefore = true
+					case "built":
+						if builtBefore == nil || it.Day >= builtBefore.Day {
+							builtBefore = &items[i]
+						}
+					}
+				}
+				if shippedElsewhere == nil && it.kind == "shipped" {
 					shippedElsewhere = &items[i]
 				}
 			}
-			if some(sameDay, func(it indexed) bool { return it.kind == "shipped" }) {
+			if shippedBefore || some(sameDay, func(it indexed) bool { return it.kind == "shipped" }) {
 				continue
 			}
 			// An item that day for the same ticket but without the PR is this work, missing its ref.
@@ -378,12 +389,20 @@ func (e *Env) suggest(l *Log, client *Client, r [2]string, roots []string, cwdTo
 			case len(sameDay) > 0:
 				push(Suggestion{Source: "github", Action: "amend", Date: pr.day, Kind: "shipped", Target: d.ref, Ref: d.ref,
 					Note: fmt.Sprintf("%s merged that day, but its item says %q", d.ref, firstToken(sameDay[0].Text)),
-					Text: "merged " + restAfterVerb(sameDay[0].Text)})
+					Text: withMerged(sameDay[0].Text, c)})
 			case sameTicket != nil:
 				push(Suggestion{Source: "github", Action: "amend", Date: pr.day, Kind: "shipped", Target: sameTicket.ID, Ref: d.ref, AddRefs: []string{d.ref},
 					Note: fmt.Sprintf("%s merged that day; item %s is the same ticket (%s) but says %q and lacks the PR",
 						d.ref, sameTicket.ID, strings.Join(sameTicket.tickets, ", "), firstToken(sameTicket.Text)),
-					Text: "merged " + restAfterVerb(sameTicket.Text)})
+					Text: withMerged(sameTicket.Text, c)})
+			case builtBefore != nil && l.closedOn(builtBefore.Day, c):
+				push(Suggestion{Source: "github", Action: "note", Date: pr.day, Ref: d.ref,
+					Note: fmt.Sprintf("%s merged; it's logged on %s (%s), which is invoiced, so the merge needs no item of its own", d.ref, builtBefore.Day, builtBefore.ID)})
+			case builtBefore != nil:
+				push(Suggestion{Source: "github", Action: "amend", Date: pr.day, Kind: "shipped", Target: builtBefore.ID, Ref: d.ref,
+					Note: fmt.Sprintf("%s merged; it's logged on %s (%s) as %q, so say so in that item instead of adding one",
+						d.ref, builtBefore.Day, builtBefore.ID, firstToken(builtBefore.Text)),
+					Text: withMerged(builtBefore.Text, c)})
 			case shippedElsewhere != nil:
 				push(Suggestion{Source: "github", Action: "note", Date: pr.day, Ref: d.ref,
 					Note: fmt.Sprintf("%s merged on %s, but the log has it as merged on %s", d.ref, pr.day, shippedElsewhere.Day)})
@@ -541,6 +560,9 @@ func commandFor(s Suggestion) string {
 		refs := ""
 		if len(s.AddRefs) > 0 {
 			refs = " " + strings.Join(s.AddRefs, " ")
+		}
+		if refKind(s.Target) == "" { // an item id names the item on any day
+			return fmt.Sprintf("myna amend %s %s%s", s.Target, shellQuote(s.Text), refs)
 		}
 		return fmt.Sprintf("myna amend %s %s%s -d %s", s.Target, shellQuote(s.Text), refs, s.Date)
 	}

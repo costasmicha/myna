@@ -399,7 +399,7 @@ func TestSuggestWriteDrafts(t *testing.T) {
 	match(t, out, `^Wrote 1 draft for Acme, 2026-11-16 to 2026-11-30`)
 	match(t, out, `(?m)^  2026-11-25  (\w+)  Code review · reviewed search  ABC-150 web#60$`)
 	// ... while amends and adds without a project stay as commands.
-	match(t, out, `Still to do by hand:[\s\S]*myna amend web#51 "merged CSV export"`)
+	match(t, out, `Still to do by hand:[\s\S]*myna amend web#51 "built and merged CSV export"`)
 	match(t, out, `myna add "merged bump deps" web#53 -p "<the ticket's project>"`)
 	draft := regexp.MustCompile(`2026-11-25  (\w+)  Code review`).FindStringSubmatch(out)[1]
 
@@ -483,4 +483,97 @@ func TestStoreDefaultsToHomeMyna(t *testing.T) {
 	home := tempDir(t)
 	e := &Env{Getenv: func(string) string { return "" }, Home: home}
 	eq(t, e.storeRoot(), filepath.Join(home, "myna"))
+}
+
+func TestPRItemsPerPeriod(t *testing.T) {
+	h := setup(t)
+	h.env["MYNA_CLIENT"] = "acme"
+	h.ok([]string{"add", "built CSV export", "ABC-130", "web#51", "-p", "Checkout", "-d", "2026-11-24"})
+	later := regexp.MustCompile(`added (\w+)`).FindStringSubmatch(h.ok([]string{"add", "merged CSV export", "web#51", "-p", "Checkout", "-d", "2026-11-25"}).out)[1]
+	h.ok([]string{"add", "reviewed the picker fix", "web#49", "-d", "2026-11-24"})
+	h.ok([]string{"add", "reviewed the picker fix again", "web#49", "-d", "2026-11-25"})
+	h.ok([]string{"add", "built search", "web#60", "-p", "Checkout", "-d", "2026-11-13"})
+	h.ok([]string{"add", "merged search", "web#60", "-p", "Checkout", "-d", "2026-11-17"})
+	// By default (pr-items = day) a PR gets an item each day it's worked on.
+	eq(t, h.ok([]string{"check", "all"}).out, "ok\n")
+
+	match(t, h.run([]string{"config", "set", "pr-items", "weekly"}).err, `pr-items must be day or period`)
+	h.ok([]string{"config", "set", "pr-items", "period"})
+	out := h.ok([]string{"check", "all"}).out
+	match(t, out, `warning: web#51 has items on 2 days: 2026-11-24 \w+ "built CSV export", 2026-11-25 `+later+` "merged CSV export"\. If it's the same work, fold it into one item \(myna amend, then myna remove the rest\); if it's different work, tag the later item: myna amend `+later+` --tag followup`)
+	// Reviews are a round each, and a PR in two billing periods is fine.
+	if strings.Contains(out, "web#49") || strings.Contains(out, "web#60") {
+		t.Fatalf("reviews and PRs in different periods don't count:\n%s", out)
+	}
+
+	// add points more work on the PR this period at its item, unless it's different work.
+	r := h.run([]string{"add", "fixed the CSV export encoding", "web#51", "-p", "Checkout", "-d", "2026-11-26"})
+	if r.code != 1 {
+		t.Fatalf("want a refusal, got %d: %s", r.code, r.out)
+	}
+	match(t, r.err, `web#51 already has an item this billing period, on 2026-11-24 \((\w+)\), so fold the new work into it:\n  built CSV export  ABC-130 web#51\n  myna amend \w+ "<the whole item, reworded>"\nIf this is different work, such as a rework after review, add it with --tag followup`)
+	h.ok([]string{"add", "fixed the CSV export encoding", "web#51", "-p", "Checkout", "-d", "2026-11-26", "--tag", "followup"})
+	h.ok([]string{"add", "reviewed the picker fix once more", "web#49", "-d", "2026-11-26"})
+	h.ok([]string{"add", "built search filters", "web#60", "-p", "Checkout", "-d", "2026-10-30"}) // another period
+
+	h.ok([]string{"amend", later, "--tag", "followup"})
+	match(t, h.ok([]string{"history", later}).out, `amend .*tags followup`)
+	eq(t, h.ok([]string{"check", "all"}).out, "ok\n")
+}
+
+func TestCheckWarnsAboutABilledDayWithNoItems(t *testing.T) {
+	h := setup(t)
+	h.env["MYNA_CLIENT"] = "acme"
+	h.ok([]string{"hours", "2026-11-26", "8h"})
+	match(t, h.ok([]string{"check", "all"}).out, `warning: 2026-11-26 bills 8h but has no items`)
+	h.ok([]string{"hours", "2026-11-26", "0h"})
+	eq(t, h.ok([]string{"check", "all"}).out, "ok\n")
+}
+
+func TestAmendMovesAnItemToAnotherDay(t *testing.T) {
+	h := setup(t)
+	h.env["MYNA_CLIENT"] = "acme"
+	id := regexp.MustCompile(`added (\w+)`).FindStringSubmatch(h.ok([]string{"add", "built CSV export", "web#51", "-p", "Checkout", "-d", "2026-11-24"}).out)[1]
+	h.ok([]string{"add", "built search", "web#60", "-p", "Checkout", "-d", "2026-11-23"})
+
+	r := h.ok([]string{"amend", id, "--move", "2026-11-25"})
+	match(t, r.out, `^moved `+id+` from 2026-11-24 to 2026-11-25 \(Checkout\)`)
+	match(t, r.err, `2026-11-24 still bills 8h but has no items now`)
+	// The new weekday gets the default hours; the item keeps its id and history.
+	eq(t, h.pretty(), "2026-11-23 8h\n  Checkout\n    built search  web#60\n\n2026-11-24 8h\n\n2026-11-25 8h\n  Checkout\n    built CSV export  web#51\n")
+	match(t, h.ok([]string{"history", id}).out, `(?s)add .*amend .*day 2026-11-25`)
+
+	// A move that would break the log, or touch an invoiced day, writes nothing.
+	h.ok([]string{"add", "fixed the CSV export", "web#51", "-p", "Checkout", "-d", "2026-11-23"})
+	match(t, h.run([]string{"amend", id, "--move", "2026-11-23"}).err, `nothing written[\s\S]*web#51 already has an item that day`)
+	h.ok([]string{"config", "set", "invoiced", "2026-11-26..2026-11-26"})
+	match(t, h.run([]string{"amend", id, "--move", "2026-11-26"}).err, `2026-11-26 is already invoiced`)
+	match(t, h.ok([]string{"amend", id, "--move", "2026-11-28"}).err, `2026-11-28 is a Saturday: ask whether it bills`)
+}
+
+func TestAmendClearsFields(t *testing.T) {
+	h := setup(t)
+	h.env["MYNA_CLIENT"] = "acme"
+	id := regexp.MustCompile(`added (\w+)`).FindStringSubmatch(h.ok([]string{"add", "built CSV export", "ABC-130", "web#51", "-p", "Checkout", "--tag", "x"}).out)[1]
+	// Refs given with --clear refs replace the old ones; without it they add to them.
+	h.ok([]string{"amend", id, "built CSV export", "web#52", "--clear", "refs"})
+	match(t, h.pretty(), `(?m)^    built CSV export  web#52$`)
+	h.ok([]string{"amend", id, "--clear", "tags"})
+	match(t, h.ok([]string{"history", id}).out, `amend .*cleared tags`)
+	match(t, h.run([]string{"amend", id, "--clear", "text"}).err, `--clear takes hours, refs, tags, not "text"`)
+	match(t, h.run([]string{"amend", id, "--clear", "hours", "-h", "2h"}).err, `--clear hours and -h disagree`)
+	eq(t, h.ok([]string{"amend", id, "--clear", "hours"}).out, id+" already says that; nothing written\n")
+}
+
+func TestHoursFlatUndoesASplitDay(t *testing.T) {
+	h := setup(t)
+	h.env["MYNA_CLIENT"] = "acme"
+	a := regexp.MustCompile(`added (\w+)`).FindStringSubmatch(h.ok([]string{"add", "built CSV export", "ABC-1", "-p", "Checkout", "-h", "3h"}).out)[1]
+	h.ok([]string{"add", "built search", "ABC-2", "-p", "Checkout", "-h", "5h"})
+	// One item at a time can't work: a half-split day breaks the log.
+	match(t, h.run([]string{"amend", a, "--clear", "hours"}).err, `nothing written[\s\S]*hours on some items but not others`)
+	match(t, h.run([]string{"hours", "2026-11-24", "6h"}).err, `2026-11-24 is split: its items have their own hours, 8h in all\. Pass --flat`)
+	eq(t, h.ok([]string{"hours", "2026-11-24", "6h", "--flat"}).out, "2026-11-24 bills 6h, and its 2 items no longer have their own hours\n")
+	eq(t, h.pretty(), "2026-11-24 6h\n  Checkout\n    built CSV export  ABC-1\n    built search  ABC-2\n")
+	eq(t, h.ok([]string{"check"}).out, "ok\n")
 }

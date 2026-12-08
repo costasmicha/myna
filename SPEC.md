@@ -100,9 +100,10 @@ The result is a list of **days**. Each has its hours and its **projects**, each 
 - **One item is one piece of work.** Its text is a short phrase a client's manager would recognise, starting with a past-tense verb that says what happened ("merged", "wrote", "met"). The verb sets the item's **kind** (below).
 - **Optional hours**, only when the item has its own.
 - **Optional refs**: what the item is about (below).
-- **Optional tags**: free labels for anything else. Tools keep them and don't interpret them.
+- **Optional tags**: free labels for anything else. Tools keep them and don't interpret them, except `followup` (below).
 - **Drafts** (`draft: true`) are proposals, for example from `suggest`. Reports count them and `check` lists them until they are confirmed or removed.
 - Testing, QA evidence and review fixes for the same PR on the same day go into that PR's one item.
+- **With `pr-items = period`** (section 3), a PR has one item per billing period. Later work on the PR goes into that item, and so does its merge: "fixed the export timeout" becomes "fixed and merged the export timeout", on the day it was logged. A second item for the PR is for different work, such as a rework after review or a new problem, and is tagged `followup`. `add` refuses the others, and `check` warns about any already logged. Reviews don't count, since each round of review is its own item.
 - A meeting's length, when it matters, is part of its text: `met for weekly planning, 2h`. On a split day, the length is the item's hours instead.
 
 ### Kinds
@@ -175,6 +176,7 @@ invoiced = 2026-11-01..2026-11-15
 | `default` | | Hours written onto a new day. Blank leaves new days without hours |
 | `layout` | `grouped` | Report layout: `grouped` (day, project headings, bullets) or `flat` (one line per day) |
 | `group` | `project` | What reports group items under: `project` (invoices) or `kind` (brag docs, weekly updates) |
+| `pr-items` | `day` | How often a PR gets an item: `day`, one for each day it was worked on, or `period`, one per billing period (section 2, Items) |
 | `meetings` | `list` | How reports show **met** items: `list` each one, `collapse` them into one line per project per day, or `omit` them. `omit` leaves the day's hours unchanged |
 | `kind <kind>` | | More verbs for a kind, comma-separated: `kind met = groomed, synced` |
 | `fallback <kind>` | `reviewed` → `Code review`, `met` → `Meetings` | Project for work of that kind that has no tracker project of its own |
@@ -244,8 +246,9 @@ Built (`myna help` for the flags):
 ```
 myna add <what> [refs...] [-p <project>] [-h 3h] [-d <date>] [--tag <t>]   add an item
 myna amend <id|ref> [<what>] [refs...] [-p <project>] [-h 3h] [-d <date>] reword or move an item, keeping its refs and adding new ones
+           [--move <date>] [--clear hours|refs|tags] [--tag <t>]          --move puts it on another day; --clear empties a field
 myna remove <id|ref> | confirm <id>... | confirm --all [range]            remove an item; confirm drafts
-myna hours <date> <h>                                                      set a day's billed hours
+myna hours <date> <h> [--flat]                                             set a day's billed hours; --flat clears its items' own hours
 myna close <range>                                                         mark a range invoiced
 myna today | last                                                          today's log; the last item logged
 myna ls [range] [--style pretty|short|json|events] [--drafts]              the log; short shows ids
@@ -260,7 +263,7 @@ myna import <file>...                                                      add a
 myna where [--save <slug>] | init <slug> | config [get|set] | clients | kinds | path | schema | version
 ```
 
-`suggest` covers merged PRs (an item that day for the PR or its ticket that doesn't say merged becomes an `amend`), reviews, open PRs that never appear, days with commits and nothing logged, and ticket keys in commits that no item that day names. Drafts come from PR titles, for the agent to reword. Projects come from earlier items with the same ticket or PR, or from the kind's `fallback`.
+`suggest` covers merged PRs (an item that doesn't say merged becomes an `amend`: one that day for the PR or its ticket, or, with `pr-items = period`, one for the PR earlier in the billing period unless its day is invoiced), reviews, open PRs that never appear, days with commits and nothing logged, and ticket keys in commits that no item that day names. Drafts come from PR titles, for the agent to reword. Projects come from earlier items with the same ticket or PR, or from the kind's `fallback`.
 
 Without `--write` it only prints. With it, each add it can place in a project is written as a draft (`draft: true`, `by: suggest`), and the rest (amends, adds without a project, notes) are printed as before. Drafts set no day hours; confirming the first draft of a weekday that has no real item writes the default hours then. A draft that would break the log is printed instead of written. A removed draft counts as **dismissed**: `suggest` doesn't offer the same PR on that day again (any day, for an open PR), and says how many it left out. Running `--write` twice writes nothing new, since the drafts cover what it found.
 
@@ -279,7 +282,7 @@ myna mcp                    the same commands over MCP
 - **An item is named** by its id (`myna ls --style short`, `myna last`), or by a ref on one day (`-d`, default today).
 - **Refs** can be given as arguments, as a two-space tail on the text, or as a `(ABC-1, #2)` bracket at the end. A bare `#123` takes the repo the command runs in: its `repo` alias, its name when it's in `github-org`, otherwise `owner/name`.
 - **Project:** `-p`, else the `fallback` for the item's kind (reviews go to "Code review" and meetings to "Meetings"), else the command asks for `-p`.
-- **One item per PR per day:** adding a second item for a PR that day is refused, with the `amend` command to use instead.
+- **One item per PR per day:** adding a second item for a PR that day is refused, with the `amend` command to use instead. With `pr-items = period`, so is a second item for a PR that has one on another day of the billing period, unless it is tagged `followup`.
 - **A new weekday** gets the `default` hours. A weekend day is left without hours, and the command says to ask whether it bills.
 - **Invoiced days** (`close`, or `invoiced` in `client.conf`) can't be changed without `--force`.
 - **`by`** is `agent` when the command runs inside Claude Code (`CLAUDECODE` is set), else `human`. `MYNA_BY` overrides it (`agent`, `human`, `suggest`, `import`).

@@ -57,6 +57,9 @@ func checkLog(l *Log, c *Conf, r [2]string) (errs, warns []string) {
 		if d.Hours != nil && withHours == len(items) && len(items) > 0 && math.Abs(sum-*d.Hours) > 0.001 {
 			e("%s: items add up to %s but the day says %s", d.Date, formatHours(sum), formatHours(*d.Hours))
 		}
+		if d.Hours != nil && *d.Hours > 0 && len(items) == 0 {
+			w("%s bills %s but has no items; add what was done, or myna hours %s 0h if it doesn't bill", d.Date, formatHours(*d.Hours), d.Date)
+		}
 		if dayHoursOf(d) == nil {
 			if isWeekend(d.Date) && d.Hours == nil {
 				w("%s is a %s with no hours; ask whether it bills, then myna hours %s <h> (0h to leave it out)", d.Date, weekdayName(d.Date), d.Date)
@@ -128,5 +131,113 @@ func checkLog(l *Log, c *Conf, r [2]string) (errs, warns []string) {
 			}
 		}
 	}
-	return errs, warns
+	return errs, append(warns, repeatedPRs(l, c, r)...)
+}
+
+// followupTag marks an item as different work from the PR's other items in the period, such as a
+// rework after review. It is the one tag myna reads.
+const followupTag = "followup"
+
+// countsForPeriod is whether an item counts toward pr-items = period's one item per PR: reviews
+// don't, since each is its own round, and neither do items tagged followup.
+func countsForPeriod(it *Item, c *Conf) bool {
+	return kindOf(it.Text, c) != "reviewed" && !contains(it.Tags, followupTag)
+}
+
+// repeatedPRs warns, with pr-items = period, about a PR with items on more than one day of a
+// billing period: usually the same work logged twice, such as "built" one day and "merged" the next.
+func repeatedPRs(l *Log, c *Conf, r [2]string) []string {
+	if !c.perPeriod() {
+		return nil
+	}
+	type group struct {
+		ref   string
+		items []*Item
+	}
+	groups := map[string]*group{}
+	var order []string
+	for _, d := range l.daysIn(r) {
+		period := safePeriod(d.Date, c)[0]
+		for _, p := range d.Projects {
+			for _, it := range p.Items {
+				if !countsForPeriod(it, c) {
+					continue
+				}
+				for _, ref := range it.Refs {
+					key := prKey(ref, c)
+					if key == "" {
+						continue
+					}
+					g := groups[period+" "+key]
+					if g == nil {
+						g = &group{ref: ref}
+						groups[period+" "+key] = g
+						order = append(order, period+" "+key)
+					}
+					if n := len(g.items); n == 0 || g.items[n-1] != it {
+						g.items = append(g.items, it)
+					}
+				}
+			}
+		}
+	}
+	var warns []string
+	for _, k := range order {
+		g := groups[k]
+		var days, places, later []string
+		for i, it := range g.items {
+			days = append(days, it.Day)
+			places = append(places, itemPlace(it))
+			if i > 0 {
+				later = append(later, it.ID)
+			}
+		}
+		if len(uniq(days)) < 2 {
+			continue
+		}
+		tag := "tag the later item: myna amend " + later[0] + " --tag " + followupTag
+		if len(later) > 1 {
+			tag = fmt.Sprintf("tag each later item with myna amend <id> --tag %s (%s)", followupTag, strings.Join(later, ", "))
+		}
+		warns = append(warns, fmt.Sprintf("%s has items on %d days: %s. If it's the same work, fold it into one item (myna amend, then myna remove the rest); if it's different work, %s",
+			g.ref, len(uniq(days)), strings.Join(places, ", "), tag))
+	}
+	return warns
+}
+
+// safePeriod is the billing period a date is in, or the whole log when the client's period settings
+// are broken (they are reported elsewhere), so the one-item-per-period rule never makes a command fail.
+func safePeriod(date string, c *Conf) (p [2]string) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			if _, ok := rec.(userError); !ok {
+				panic(rec)
+			}
+			p = [2]string{"0000-01-01", "9999-12-31"}
+		}
+	}()
+	return periodContaining(date, c)
+}
+
+// itemThisPeriod is, with pr-items = period, an item on another day of date's billing period that
+// names one of the PRs: the item that new work on the PR goes into. It returns the ref it matched.
+func itemThisPeriod(l *Log, c *Conf, date string, prs []string) (*Item, string) {
+	if !c.perPeriod() || len(prs) == 0 {
+		return nil, ""
+	}
+	p := safePeriod(date, c)
+	var best *Item
+	ref := ""
+	for _, it := range l.Items {
+		if it.Day == date || it.Day < p[0] || it.Day > p[1] || !countsForPeriod(it, c) || (best != nil && it.Day >= best.Day) {
+			continue
+		}
+		for _, r := range it.Refs {
+			if k := prKey(r, c); k != "" && contains(prs, k) {
+				best, ref = it, r // the earliest, since that's where the PR's one item lives
+				break
+			}
+		}
+	}
+	return best, ref
 }

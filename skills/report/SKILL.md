@@ -31,6 +31,8 @@ Done when every source has run, and `myna ls <range> --drafts` is empty.
 
 Run `myna check <range>`. Fix errors in items you or the user wrote. For each weekend day without hours, ask whether it bills, then `myna hours <date> <h>`, using `0h` to leave it unbilled.
 
+When `check` says a PR has items on several days, the client would read them as the same line twice. Show the user the items it lists. If they are the same work, fold them into one item: reword the one to keep with `myna amend <id>`, then `myna remove` the others. If an item is different work, such as a rework after review, tag it with `myna amend <id> --tag followup`.
+
 Done when `myna check <range>` prints `ok`.
 
 ### 4. Produce the report

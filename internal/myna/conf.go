@@ -9,14 +9,14 @@ import (
 // client.conf: settings, link rules and matching rules for one client (SPEC.md section 3).
 
 var confKeys = []string{
-	"name", "period", "week-start", "period-anchor", "default", "layout", "group", "meetings",
+	"name", "period", "week-start", "period-anchor", "default", "layout", "group", "meetings", "pr-items",
 	"tracker", "linear-workspace", "jira-site", "ticket-keys", "github-org", "link-hosts",
 	"routine", "sources", "match", "invoiced",
 }
 
 var confDefaults = map[string]string{
 	"period": "semi-monthly", "week-start": "mon", "layout": "grouped", "group": "project",
-	"meetings": "list", "tracker": "none",
+	"meetings": "list", "tracker": "none", "pr-items": "day",
 }
 
 // namedKeys take a name before the `=`: `repo web = ...`, `kind met = ...` and so on.
@@ -38,6 +38,9 @@ func (c *Conf) Get(key string) string {
 	}
 	return confDefaults[key]
 }
+
+// perPeriod is pr-items = period: a PR gets one item per billing period, not one each day.
+func (c *Conf) perPeriod() bool { return c.Get("pr-items") == "period" }
 
 func (c *Conf) repo(alias string) (string, bool) {
 	for _, r := range c.Repos {
@@ -116,6 +119,9 @@ func parseConf(text, path string) (*Conf, []string) {
 	}
 	if m := c.Get("meetings"); m != "list" && m != "collapse" && m != "omit" {
 		problems = append(problems, path+": meetings must be list, collapse or omit")
+	}
+	if p := c.Get("pr-items"); p != "day" && p != "period" {
+		problems = append(problems, path+": pr-items must be day or period")
 	}
 	if d := c.Get("default"); d != "" {
 		if _, ok := parseHours(d); !ok {

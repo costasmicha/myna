@@ -78,21 +78,44 @@ var leadingVerbRe = regexp.MustCompile(`(?i)(^|,\s*|\s+and\s+)([a-z][a-z'-]*)`)
 func kindOf(text string, c *Conf) string {
 	m := verbMap(c)
 	var kinds []string
-	end := 0
-	for _, loc := range leadingVerbRe.FindAllStringSubmatchIndex(text, -1) {
-		if loc[0] != end {
-			break // only a run of verbs at the very start counts
-		}
-		k, ok := m[strings.ToLower(text[loc[4]:loc[5]])]
-		if !ok {
-			break
-		}
-		kinds = append(kinds, k)
-		end = loc[1]
+	verbs, _ := leadingVerbs(text, m)
+	for _, v := range verbs {
+		kinds = append(kinds, m[strings.ToLower(v)])
 	}
 	if len(kinds) == 0 {
 		return ""
 	}
 	sort.SliceStable(kinds, func(i, j int) bool { return kindIndex(kinds[i]) < kindIndex(kinds[j]) })
 	return kinds[0]
+}
+
+// leadingVerbs is the run of known verbs an item starts with, as written, and where the run ends.
+func leadingVerbs(text string, m map[string]string) (verbs []string, end int) {
+	for _, loc := range leadingVerbRe.FindAllStringSubmatchIndex(text, -1) {
+		if loc[0] != end {
+			break // only a run of verbs at the very start counts
+		}
+		v := text[loc[4]:loc[5]]
+		if _, ok := m[strings.ToLower(v)]; !ok {
+			break
+		}
+		verbs = append(verbs, v)
+		end = loc[1]
+	}
+	return verbs, end
+}
+
+// withMerged is an item's text once its PR has merged: "fixed the export timeout" becomes
+// "fixed and merged the export timeout", so the item keeps what the work was.
+func withMerged(text string, c *Conf) string {
+	m := verbMap(c)
+	verbs, end := leadingVerbs(text, m)
+	if some(verbs, func(v string) bool { return m[strings.ToLower(v)] == "shipped" }) {
+		return text
+	}
+	if len(verbs) == 0 {
+		return "merged " + text
+	}
+	verbs = append(verbs, "merged")
+	return strings.Join(verbs[:len(verbs)-1], ", ") + " and merged" + text[end:]
 }

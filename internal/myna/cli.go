@@ -4,6 +4,7 @@ import (
 	"embed"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -25,10 +26,13 @@ const help = `myna: a log of finished work, for invoices, standups and brag docs
 Writing (each appends events; nothing is ever rewritten):
   myna add <what> [refs...] [-p <project>] [-h 3h] [-d <date>] [--tag <t>]...
            [--draft] [--source <key>]       a draft from a source; the key keeps it from being logged twice
-  myna amend <id|ref> [<what>] [refs...] [-p <project>] [-h 3h] [-d <date>]
+  myna amend <id|ref> [<what>] [refs...] [-p <project>] [-h 3h] [-d <date>] [--tag <t>]...
+             [--move <date>]                put the item on another day
+             [--clear hours|refs|tags]      empty a field; refs or tags given with it replace the old
   myna remove <id|ref> [-d <date>]
   myna confirm <id>... | --all [range]      a draft becomes a real item
-  myna hours <date> <h>                     set a day's billed hours (0h leaves it unbilled)
+  myna hours <date> <h> [--flat]            set a day's billed hours (0h leaves it unbilled);
+                                            --flat also clears its items' own hours
   myna close <range>                        mark a range invoiced
 
 Reading:
@@ -348,6 +352,14 @@ func cmdAdd(e *Env, args []string) int {
 			}
 		}
 	}
+	// With pr-items = period, the same goes for the rest of the billing period, except for different
+	// work on the PR, which says so with the followup tag.
+	if kind != "reviewed" && !contains(o.multi["tag"], followupTag) && !o.bools["force"] {
+		if it, r := itemThisPeriod(l, cx.conf, date, prs); it != nil {
+			fail("%s already has an item this billing period, on %s (%s), so fold the new work into it:\n  %s\n  myna amend %s \"<the whole item, reworded>\"\nIf this is different work, such as a rework after review, add it with --tag %s",
+				r, it.Day, it.ID, itemLine(it), it.ID, followupTag)
+		}
+	}
 
 	ev := e.event(l, "add")
 	ev.Day, ev.Project, ev.Text, ev.Refs, ev.Tags, ev.Draft, ev.Source = date, project, text, refs, o.multi["tag"], o.bools["draft"], o.vals["source"]
@@ -362,10 +374,8 @@ func cmdAdd(e *Env, args []string) int {
 	d := l.day(date)
 	newDay := d == nil || (d.Hours == nil && all(l.itemsOn(date), func(x *Item) bool { return x.Draft }))
 	weekend := newDay && isWeekend(date)
-	if newDay && !weekend && ev.Hours == nil && !ev.Draft && cx.conf.Get("default") != "" { // drafts set no hours; confirm does
-		h := e.event(l, "hours")
-		h.Day, h.Hours = date, ptr(hoursArg(cx.conf.Get("default")))
-		events = append(events, h)
+	if h := e.newDayHours(cx, l, date, ev.Hours != nil || ev.Draft); h != nil { // drafts set no hours; confirm does
+		events = append(events, *h)
 	}
 	ev.ID = uniqueAgainst(l, ev.ID, events)
 	events = append(events, ev)
@@ -391,10 +401,25 @@ func uniqueAgainst(l *Log, id string, others []Event) string {
 	return id
 }
 
+const amendUsage = "usage: myna amend <id|ref> [<what>] [refs...] [-p <project>] [-h 3h] [-d <date>] [--move <date>] [--clear hours|refs|tags] [--tag <t>]"
+
 func cmdAmend(e *Env, args []string) int {
-	o := parseFlags(args, map[string]string{"-p": "project", "--project": "project", "-h": "hours", "--hours": "hours", "-d": "date", "--date": "date", "--tag": "tag+", "--force": "force!"})
-	if len(o.pos) == 0 || (len(o.pos) == 1 && !o.has("hours") && !o.has("project") && len(o.multi["tag"]) == 0) {
-		fail("usage: myna amend <id|ref> [<what>] [refs...] [-p <project>] [-h 3h] [-d <date>]")
+	o := parseFlags(args, map[string]string{"-p": "project", "--project": "project", "-h": "hours", "--hours": "hours", "-d": "date", "--date": "date",
+		"--tag": "tag+", "--move": "move", "--clear": "clear+", "--force": "force!"})
+	if len(o.pos) == 0 || (len(o.pos) == 1 && !o.has("hours") && !o.has("project") && !o.has("move") && len(o.multi["tag"]) == 0 && len(o.multi["clear"]) == 0) {
+		fail(amendUsage)
+	}
+	clear := map[string]bool{}
+	for _, f := range o.multi["clear"] {
+		for _, x := range list(f) {
+			if !contains(clearable, x) {
+				fail("--clear takes %s, not %q", strings.Join(clearable, ", "), x)
+			}
+			clear[x] = true
+		}
+	}
+	if clear["hours"] && o.has("hours") {
+		fail("--clear hours and -h disagree; pass one of them")
 	}
 	cx := e.context(o)
 	l := loadLog(cx.client)
@@ -402,32 +427,89 @@ func cmdAmend(e *Env, args []string) int {
 	e.refuseClosed(cx, l, it.Day, o.bools["force"])
 	ev := e.event(l, "amend")
 	ev.Target, ev.Base = it.ID, it.head
+	var refs []string
 	if len(o.pos) > 1 {
-		text, refs := e.collectRefs(o.pos[1], o.pos[2:], cx.conf)
+		var text string
+		text, refs = e.collectRefs(o.pos[1], o.pos[2:], cx.conf)
 		if text != "" && text != it.Text {
 			ev.Text = text
 		}
-		if merged := uniq(append(append([]string{}, it.Refs...), refs...)); len(merged) != len(it.Refs) {
-			ev.Refs = merged
+	}
+	// Refs and tags add to the item's own, unless --clear says to start over with the ones given.
+	if clear["refs"] {
+		if len(refs) > 0 {
+			ev.Refs = refs
+		} else if len(it.Refs) > 0 {
+			ev.Clear = append(ev.Clear, "refs")
 		}
+	} else if merged := uniq(append(append([]string{}, it.Refs...), refs...)); len(merged) != len(it.Refs) {
+		ev.Refs = merged
 	}
 	if p := clean(o.vals["project"]); p != "" && p != it.Project {
 		ev.Project = p
 	}
 	if o.has("hours") {
 		ev.Hours = ptr(hoursArg(o.vals["hours"]))
+	} else if clear["hours"] && it.Hours != nil {
+		ev.Clear = append(ev.Clear, "hours")
 	}
-	if t := o.multi["tag"]; len(t) > 0 {
-		ev.Tags = uniq(append(append([]string{}, it.Tags...), t...))
+	if t := o.multi["tag"]; clear["tags"] {
+		if len(t) > 0 {
+			ev.Tags = uniq(t)
+		} else if len(it.Tags) > 0 {
+			ev.Clear = append(ev.Clear, "tags")
+		}
+	} else if len(t) > 0 {
+		if tags := uniq(append(append([]string{}, it.Tags...), t...)); len(tags) != len(it.Tags) {
+			ev.Tags = tags
+		}
 	}
-	if ev.Text == "" && ev.Refs == nil && ev.Project == "" && ev.Hours == nil && ev.Tags == nil {
+	events := []Event{}
+	movedFrom := ""
+	if o.has("move") {
+		to := e.resolveDate(o.vals["move"])
+		if to != it.Day {
+			e.refuseClosed(cx, l, to, o.bools["force"])
+			ev.Day, movedFrom = to, it.Day
+			// Moving onto a weekday with nothing real on it brings the default hours, as add does.
+			if h := e.newDayHours(cx, l, to, it.Draft || ev.Hours != nil || (it.Hours != nil && !clear["hours"])); h != nil {
+				events = append(events, *h)
+			}
+		}
+	}
+	if ev.Text == "" && ev.Refs == nil && ev.Project == "" && ev.Hours == nil && ev.Tags == nil && ev.Day == "" && len(ev.Clear) == 0 {
 		e.out("%s already says that; nothing written", it.ID)
 		return 0
 	}
-	l = e.write(cx, l, o.bools["force"], ev)
+	ev.ID = uniqueAgainst(l, ev.ID, events)
+	l = e.write(cx, l, o.bools["force"], append(events, ev)...)
 	next := l.byID[it.ID]
-	e.out("amended %s on %s (%s)\n  %s", it.ID, next.Day, next.Project, itemLine(next))
+	if movedFrom == "" {
+		e.out("amended %s on %s (%s)\n  %s", it.ID, next.Day, next.Project, itemLine(next))
+		return 0
+	}
+	e.out("moved %s from %s to %s (%s)\n  %s", it.ID, movedFrom, next.Day, next.Project, itemLine(next))
+	if d := l.day(movedFrom); d != nil && d.Hours != nil && *d.Hours > 0 && len(l.itemsOn(movedFrom)) == 0 {
+		e.warn("%s still bills %s but has no items now; ask the user what it was, or myna hours %s 0h", movedFrom, formatHours(*d.Hours), movedFrom)
+	}
+	if isWeekend(next.Day) && l.day(next.Day).Hours == nil && next.Hours == nil && !next.Draft {
+		e.warn("%s is a %s: ask whether it bills, then myna hours %s <h> (0h to leave it unbilled)", next.Day, weekdayName(next.Day), next.Day)
+	}
 	return 0
+}
+
+// newDayHours is the hours event that gives a day the client's default when it gets its first real
+// item: a weekday with no hours and nothing but drafts on it. skip is true when the item brings
+// none (a draft, or an item with its own hours).
+func (e *Env) newDayHours(cx ctx, l *Log, date string, skip bool) *Event {
+	d := l.day(date)
+	newDay := d == nil || (d.Hours == nil && all(l.itemsOn(date), func(x *Item) bool { return x.Draft }))
+	if !newDay || skip || isWeekend(date) || cx.conf.Get("default") == "" {
+		return nil
+	}
+	h := e.event(l, "hours")
+	h.Day, h.Hours = date, ptr(hoursArg(cx.conf.Get("default")))
+	return &h
 }
 
 func cmdRemove(e *Env, args []string) int {
@@ -503,9 +585,9 @@ func cmdConfirm(e *Env, args []string) int {
 }
 
 func cmdHours(e *Env, args []string) int {
-	o := parseFlags(args, map[string]string{"--force": "force!"})
+	o := parseFlags(args, map[string]string{"--force": "force!", "--flat": "flat!"})
 	if len(o.pos) != 2 {
-		fail("usage: myna hours <date|today|yesterday> <h>")
+		fail("usage: myna hours <date|today|yesterday> <h> [--flat]")
 	}
 	cx := e.context(o)
 	l := loadLog(cx.client)
@@ -513,7 +595,41 @@ func cmdHours(e *Env, args []string) int {
 	e.refuseClosed(cx, l, date, o.bools["force"])
 	ev := e.event(l, "hours")
 	ev.Day, ev.Base, ev.Hours = date, l.dayHead[date], ptr(hoursArg(o.pos[1]))
-	e.write(cx, l, o.bools["force"], ev)
+	events := []Event{ev}
+	// --flat takes a split day back to flat: the day's hours, and no item keeps its own, in one
+	// write. Clearing them one item at a time can't work, since a half-split day breaks the log.
+	var split []*Item
+	for _, it := range l.itemsOn(date) {
+		if it.Hours != nil {
+			split = append(split, it)
+		}
+	}
+	if len(split) > 0 && !o.bools["flat"] {
+		sum := 0.0
+		for _, it := range split {
+			sum += *it.Hours
+		}
+		if math.Abs(sum-*ev.Hours) > 0.001 {
+			fail("%s is split: its items have their own hours, %s in all. Pass --flat to bill %s for the day and clear the items' hours", date, formatHours(sum), formatHours(*ev.Hours))
+		}
+	}
+	if o.bools["flat"] {
+		for _, it := range split {
+			a := e.event(l, "amend")
+			a.ID = uniqueAgainst(l, a.ID, events)
+			a.Target, a.Base, a.Clear = it.ID, it.head, []string{"hours"}
+			events = append(events, a)
+		}
+	}
+	e.write(cx, l, o.bools["force"], events...)
+	if o.bools["flat"] && len(split) > 0 {
+		items := "its item no longer has its own hours"
+		if len(split) > 1 {
+			items = fmt.Sprintf("its %d items no longer have their own hours", len(split))
+		}
+		e.out("%s bills %s, and %s", date, formatHours(*ev.Hours), items)
+		return 0
+	}
 	e.out("%s bills %s", date, formatHours(*ev.Hours))
 	return 0
 }
@@ -701,6 +817,9 @@ func cmdHistory(e *Env, args []string) int {
 		}
 		if ev.Hours != nil {
 			parts = append(parts, formatHours(*ev.Hours))
+		}
+		if ev.Tags != nil {
+			parts = append(parts, "tags "+strings.Join(ev.Tags, " "))
 		}
 		if len(ev.Clear) > 0 {
 			parts = append(parts, "cleared "+strings.Join(ev.Clear, ", "))

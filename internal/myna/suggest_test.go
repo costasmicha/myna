@@ -156,9 +156,9 @@ func TestSuggestCoversMergesReviewsOpenPRsAndCommitDays(t *testing.T) {
 		}
 	}
 	// #51 merged and its item says built: amend it.
-	eq(commandFor(one(`web#51 merged that day`)), `myna amend web#51 "merged CSV export" -d 2026-11-24`)
-	// #52 merged; the same ticket's item has no PR: amend that item by id and add the ref.
-	eq(commandFor(one(`web#52 merged that day; item i2 is the same ticket`)), `myna amend i2 "merged the totals fix" web#52 -d 2026-11-24`)
+	eq(commandFor(one(`web#51 merged that day`)), `myna amend web#51 "built and merged CSV export" -d 2026-11-24`)
+	// #52 merged; the same ticket's item has no PR: amend that item by id (on any day) and add the ref.
+	eq(commandFor(one(`web#52 merged that day; item i2 is the same ticket`)), `myna amend i2 "built and merged the totals fix" web#52`)
 	// #53 merged with nothing logged that day: add, project unknown.
 	eq(commandFor(one(`merged web#53`)), `myna add "merged bump deps" web#53 -p "<the ticket's project>" -d 2026-11-25`)
 	// Review #49 is logged; #60 isn't, and goes to the review fallback.
@@ -207,5 +207,92 @@ func TestSuggestRetriesGitHubServerErrors(t *testing.T) {
 	res := e.suggest(fold(nil), &Client{Slug: "acme", Conf: c}, [2]string{"2026-11-16", "2026-11-30"}, nil, "")
 	if slept != 2 || len(res.Suggestions) != 1 || res.Suggestions[0].Note != "GitHub search failed (HTTP 502: Bad Gateway), so GitHub was skipped; try again in a minute" {
 		t.Fatalf("slept %d, suggestions %+v", slept, res.Suggestions)
+	}
+}
+
+func TestWithMerged(t *testing.T) {
+	c := suggestConf(t)
+	for _, tc := range [][2]string{
+		{"fixed the rip button error while offline", "fixed and merged the rip button error while offline"},
+		{"built CSV export", "built and merged CSV export"},
+		{"built and tested the export", "built, tested and merged the export"},
+		{"merged the export", "merged the export"},
+		{"filed and shipped the cleanup", "filed and shipped the cleanup"},
+	} {
+		if got := withMerged(tc[0], c); got != tc[1] {
+			t.Errorf("withMerged(%q) = %q, want %q", tc[0], got, tc[1])
+		}
+	}
+}
+
+// With pr-items = period, a PR has one item per billing period: a merge after the PR was logged
+// rewords that item.
+func TestSuggestRewordsTheItemOfAPRThatMergesLater(t *testing.T) {
+	conf := func(extra string) *Conf {
+		c, probs := parseConf("name = Acme\ntracker = linear\nlinear-workspace = acme\nticket-keys = ABC\ngithub-org = acme-co\nrepo web = storefront\ninvoiced = 2026-12-01..2026-12-01\n"+extra, "client.conf")
+		if len(probs) > 0 {
+			t.Fatal(probs)
+		}
+		return c
+	}
+	at := time.Date(2026, 12, 7, 18, 0, 0, 0, time.UTC)
+	add := func(id, day, text string, refs ...string) Event {
+		return Event{ID: id, At: formatAt(at), Op: "add", Day: day, Project: "Checkout", Text: text, Refs: refs, at: at}
+	}
+	l := fold([]Event{
+		add("b80", "2026-12-02", "fixed the rip button error while offline", "ABC-3", "web#80"),
+		add("s81", "2026-12-02", "merged the cart fix", "web#81"),
+		add("b82", "2026-11-27", "built the search index", "web#82"), // the period before
+		add("b83", "2026-12-01", "built the export", "web#83"),       // invoiced
+		add("b85", "2026-12-07", "fixed a regression in totals", "web#85"),
+	})
+	gh := fakeGH("me")
+	e := suggestEnv(func(dir, name string, args ...string) (string, error) {
+		joined := strings.Join(args, " ")
+		switch {
+		case name == "gh" && strings.Contains(joined, "--merged"):
+			return toJSON([]any{
+				fakePR(80, "fix(ABC-3): rip button offline", "2026-12-03T12:00:00Z"),
+				fakePR(81, "fix: cart", "2026-12-03T12:00:00Z"),
+				fakePR(82, "feat: search index", "2026-12-02T12:00:00Z"),
+				fakePR(83, "feat: export", "2026-12-04T12:00:00Z"),
+				fakePR(85, "fix: totals", "2026-12-05T12:00:00Z"),
+			}), nil
+		case name == "gh" && strings.HasPrefix(joined, "search prs"):
+			return "[]", nil
+		}
+		return gh(dir, name, args...)
+	})
+	run := func(c *Conf) string {
+		res := e.suggest(l, &Client{Slug: "acme", Conf: c}, [2]string{"2026-12-01", "2026-12-15"}, nil, "")
+		var got []string
+		for _, s := range res.Suggestions {
+			got = append(got, s.Date+" "+s.Action+" "+s.Note+" | "+commandFor(s))
+		}
+		return strings.Join(got, "\n")
+	}
+	// By default (pr-items = day), every merge day gets its own merged item.
+	day := []string{
+		`2026-12-02 add merged web#82: feat: search index | myna add "merged search index" web#82 -p "Checkout" -d 2026-12-02`,
+		`2026-12-03 add merged web#80: fix(ABC-3): rip button offline | myna add "merged rip button offline" ABC-3 web#80 -p "Checkout" -d 2026-12-03`,
+		`2026-12-03 note web#81 merged on 2026-12-03, but the log has it as merged on 2026-12-02 | `,
+		`2026-12-04 add merged web#83: feat: export | myna add "merged export" web#83 -p "Checkout" -d 2026-12-04`,
+		`2026-12-05 add merged web#85: fix: totals | myna add "merged totals" web#85 -p "Checkout" -d 2026-12-05`,
+	}
+	if got := run(conf("")); got != strings.Join(day, "\n") {
+		t.Fatalf("pr-items = day, got:\n%s\nwant:\n%s", got, strings.Join(day, "\n"))
+	}
+	period := []string{
+		// Logged in the period before: this period gets its own item.
+		`2026-12-02 add merged web#82: feat: search index | myna add "merged search index" web#82 -p "Checkout" -d 2026-12-02`,
+		// Logged earlier in the period: reword that item, by id, wherever it is.
+		`2026-12-03 amend web#80 merged; it's logged on 2026-12-02 (b80) as "fixed", so say so in that item instead of adding one | myna amend b80 "fixed and merged the rip button error while offline"`,
+		// #81 already says merged on an earlier day of the period: nothing to do.
+		`2026-12-04 note web#83 merged; it's logged on 2026-12-01 (b83), which is invoiced, so the merge needs no item of its own | `,
+		// Work logged after the merge is other work.
+		`2026-12-05 add merged web#85: fix: totals | myna add "merged totals" web#85 -p "Checkout" -d 2026-12-05`,
+	}
+	if got := run(conf("pr-items = period\n")); got != strings.Join(period, "\n") {
+		t.Fatalf("pr-items = period, got:\n%s\nwant:\n%s", got, strings.Join(period, "\n"))
 	}
 }
