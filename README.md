@@ -169,6 +169,8 @@ claude plugin validate .
 goreleaser release --snapshot --clean        # every platform's binary, into dist/
 ```
 
+Releases are made with [changesets](https://github.com/changesets/changesets). A change users will notice comes with a changeset: run `npx changeset`, pick patch, minor or major, describe the change, and commit the file it writes. On `main`, the release workflow keeps a "version packages" pull request open; merging it bumps the version (in `package.json` and the plugin's `plugin.json`), updates `CHANGELOG.md`, tags the release and attaches every platform's build to it.
+
 The code is in `internal/myna/`:
 
 | File | Holds |

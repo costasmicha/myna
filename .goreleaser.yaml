@@ -1,4 +1,6 @@
-# Release builds: `goreleaser release` on a tag puts these on the GitHub release.
+# Release builds. The release workflow (.github/workflows/release.yml) runs `goreleaser release`
+# on the tag changesets just made, after the changesets action has created the GitHub release
+# with notes from CHANGELOG.md; GoReleaser attaches the builds to it.
 version: 2
 project_name: myna
 builds:
@@ -16,4 +18,9 @@ archives:
         formats: [zip]
 checksum:
   name_template: checksums.txt
+release:
+  mode: keep-existing # the notes come from CHANGELOG.md
+  replace_existing_artifacts: true # so a failed run can be re-run
+changelog:
+  disable: true
 # Homebrew: add a `brews:` section pointing at a tap repo once the repo is on GitHub.
