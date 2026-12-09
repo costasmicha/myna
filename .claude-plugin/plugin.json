@@ -1,6 +1,6 @@
 {
   "name": "myna",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "A log of finished work that Claude keeps as you work, for itemised invoices, weekly updates and brag docs, checked against git and GitHub.",
   "author": { "name": "Costas Michalostamou" },
   "license": "MIT",
