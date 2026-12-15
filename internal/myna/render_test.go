@@ -159,6 +159,23 @@ func TestReportByKind(t *testing.T) {
 	mustMatch(t, toHtml(m, k), `<span>Reviewed</span><span class="count">1</span>`)
 }
 
+func TestHtmlTheme(t *testing.T) {
+	m := buildModel(daysFrom(t, renderLog), testConf(t), nov, "")
+	light := toHtml(m, renderOpts{})
+	mustMatch(t, light, `:root \{ color-scheme: light; --bg: #fff;`)
+	dark := toHtml(m, renderOpts{theme: "dark"})
+	mustMatch(t, dark, `:root \{ color-scheme: dark; --bg: #151518;`)
+	auto := toHtml(m, renderOpts{theme: "auto"})
+	mustMatch(t, auto, `:root \{ color-scheme: light dark; --bg: #fff;.*\n  @media \(prefers-color-scheme: dark\) \{ :root \{ --bg: #151518;`)
+	for name, page := range map[string]string{"light": light, "dark": dark} {
+		if strings.Contains(page, "prefers-color-scheme") {
+			t.Errorf("%s theme should not follow the system setting", name)
+		}
+	}
+	// Printing is light whatever the theme.
+	mustMatch(t, dark, `@media print \{\n    :root \{ color-scheme: light; --bg: #fff;`)
+}
+
 func TestReportUnknownHoursIncomplete(t *testing.T) {
 	m := buildModel(daysFrom(t, "2026-11-24\n  X\n    built it  web#1\n"), testConf(t), [2]string{"2026-11-24", "2026-11-24"}, "")
 	if m.Complete {

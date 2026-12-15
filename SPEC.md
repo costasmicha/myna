@@ -176,6 +176,7 @@ invoiced = 2026-11-01..2026-11-15
 | `default` | | Hours written onto a new day. Blank leaves new days without hours |
 | `layout` | `grouped` | Report layout: `grouped` (day, project headings, bullets) or `flat` (one line per day) |
 | `group` | `project` | What reports group items under: `project` (invoices) or `kind` (brag docs, weekly updates) |
+| `theme` | `light` | Colours of the html report: `light`, `dark`, or `auto`, which follows the reader's system setting. Printing is always light |
 | `pr-items` | `day` | How often a PR gets an item: `day`, one for each day it was worked on, or `period`, one per billing period (section 2, Items) |
 | `meetings` | `list` | How reports show **met** items: `list` each one, `collapse` them into one line per project per day, or `omit` them. `omit` leaves the day's hours unchanged |
 | `kind <kind>` | | More verbs for a kind, comma-separated: `kind met = groomed, synced` |
@@ -224,7 +225,7 @@ A report is one client and one date range, rendered from a single model, so ever
 |---|---|
 | `txt` | Pasting into an invoice email or portal. Refs are short, in brackets |
 | `md` | Docs, PRs and chat. Refs are links |
-| `html` | A self-contained page that prints cleanly to PDF. Refs are links |
+| `html` | A self-contained page that prints cleanly to PDF. Refs are links. Light by default; the `theme` setting or `--theme dark` makes it dark, and `--theme auto` follows the reader's system |
 | `csv` | Spreadsheets and invoicing tools: one row per item, with full URLs |
 | `json` | Other tools: the whole model, refs resolved |
 
@@ -253,7 +254,7 @@ myna close <range>                                                         mark 
 myna today | last                                                          today's log; the last item logged
 myna ls [range] [--style pretty|short|json|events] [--drafts]              the log; short shows ids
 myna history <id|ref>                                                      every event for one item
-myna report [range] [--format txt|md|html|csv|json] [--group project|kind] [--meetings list|collapse|omit] [--out <file>]
+myna report [range] [--format txt|md|html|csv|json] [--group project|kind] [--meetings list|collapse|omit] [--theme light|dark|auto] [--out <file>]
 myna check [range]
 myna suggest [range] [--write] [--json]                                    work in GitHub and git the log doesn't cover; --write adds it as drafts
 myna projects [range] [--ref <ref>]                                        projects used so far; --ref finds the one a ticket or PR went under

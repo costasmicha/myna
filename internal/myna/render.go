@@ -58,7 +58,7 @@ type Model struct {
 	Drafts      int            `json:"drafts"`
 }
 
-type renderOpts struct{ layout, group string }
+type renderOpts struct{ layout, group, theme string }
 
 // ---- meetings: list, collapse or omit the "met" items of each project on each day ----
 
@@ -403,6 +403,26 @@ func htmlRefs(it *ModelItem) string {
 	return ` <span class="refs">` + strings.Join(rs, " ") + `</span>`
 }
 
+// The html report's colours. theme picks light (the default), dark, or auto, which follows the
+// reader's system setting. Printing always uses the light colours.
+var themes = []string{"light", "dark", "auto"}
+
+const (
+	lightColors = "--bg: #fff; --fg: #1b1b1f; --muted: #6b6b76; --rule: #e6e6ea; --link: #2556c4; --chip: #f2f3f7; --warn: #b4441c;"
+	darkColors  = "--bg: #151518; --fg: #ececf1; --muted: #9a9aa6; --rule: #2c2c33; --link: #8fb0ff; --chip: #23232a; --warn: #ff9a6b;"
+)
+
+func themeCSS(theme string) string {
+	switch theme {
+	case "dark":
+		return ":root { color-scheme: dark; " + darkColors + " }"
+	case "auto":
+		return ":root { color-scheme: light dark; " + lightColors + " }\n  @media (prefers-color-scheme: dark) { :root { " + darkColors + " } }"
+	default:
+		return ":root { color-scheme: light; " + lightColors + " }"
+	}
+}
+
 func toHtml(m *Model, o renderOpts) string {
 	var body strings.Builder
 	if o.group == "kind" {
@@ -459,8 +479,7 @@ func toHtml(m *Model, o renderOpts) string {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>` + esc(m.Title) + `</title>
 <style>
-  :root { --bg: #fff; --fg: #1b1b1f; --muted: #6b6b76; --rule: #e6e6ea; --link: #2556c4; --chip: #f2f3f7; --warn: #b4441c; }
-  @media (prefers-color-scheme: dark) { :root { --bg: #151518; --fg: #ececf1; --muted: #9a9aa6; --rule: #2c2c33; --link: #8fb0ff; --chip: #23232a; --warn: #ff9a6b; } }
+  ` + themeCSS(o.theme) + `
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif; }
   main { max-width: 760px; margin: 0 auto; padding: 40px 16px 64px; }
@@ -484,7 +503,7 @@ func toHtml(m *Model, o renderOpts) string {
   .refs .ref { color: var(--muted); }
   .refs a:hover { text-decoration: underline; }
   @media print {
-    :root { --bg: #fff; --fg: #000; --muted: #555; --rule: #ccc; --link: #000; --chip: transparent; }
+    :root { color-scheme: light; --bg: #fff; --fg: #000; --muted: #555; --rule: #ccc; --link: #000; --chip: transparent; --warn: #b4441c; }
     main { padding: 0; max-width: none; }
     .refs a { padding: 0; }
   }
