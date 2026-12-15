@@ -1,5 +1,12 @@
 # myna
 
+## [0.3.0](https://github.com/costasmicha/myna/compare/v0.2.0...v0.3.0) (2026-12-15)
+
+
+### Features
+
+* **report:** add light and dark themes to html reports ([#5](https://github.com/costasmicha/myna/issues/5)) ([d144f84](https://github.com/costasmicha/myna/commit/d144f846000faefe603d346bfd238d48807b9ce5))
+
 ## 0.2.0
 
 ### Minor Changes
