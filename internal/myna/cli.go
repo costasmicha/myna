@@ -41,6 +41,7 @@ Reading:
   myna history <id|ref> [-d <date>]         every event for one item
   myna report [range] [--format txt|md|html|csv|json] [--group project|kind]
               [--meetings list|collapse|omit] [--layout grouped|flat] [--out <file>]
+              [--theme light|dark|auto]     html only: light by default; auto follows the system
   myna check [range]
   myna suggest [range] [--write] [--json]   work in GitHub and git the log doesn't cover yet;
                                             --write adds it as drafts to reword and confirm
@@ -830,8 +831,11 @@ func cmdHistory(e *Env, args []string) int {
 }
 
 func cmdReport(e *Env, args []string) int {
-	o := parseFlags(args, map[string]string{"--format": "format", "-f": "format", "--group": "group", "--meetings": "meetings", "--layout": "layout", "--out": "out", "-o": "out"})
+	o := parseFlags(args, map[string]string{"--format": "format", "-f": "format", "--group": "group", "--meetings": "meetings", "--layout": "layout", "--theme": "theme", "--out": "out", "-o": "out"})
 	cx := e.context(o)
+	if t := o.vals["theme"]; t != "" && !contains(themes, t) {
+		fail("unknown theme %q (light, dark, auto)", t)
+	}
 	format := o.vals["format"]
 	if format == "" {
 		if m := regexp.MustCompile(`\.(\w+)$`).FindStringSubmatch(o.vals["out"]); m != nil {
@@ -869,7 +873,7 @@ func cmdReport(e *Env, args []string) int {
 	if m.Drafts > 0 {
 		e.warn("%s not confirmed yet: myna ls --style short shows them, then myna confirm <id>", plural(m.Drafts, "draft"))
 	}
-	text := render(m, renderOpts{layout: pick("layout"), group: pick("group")})
+	text := render(m, renderOpts{layout: pick("layout"), group: pick("group"), theme: pick("theme")})
 	if o.vals["out"] == "" {
 		fmt.Fprint(e.Stdout, text)
 		return 0

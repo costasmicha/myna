@@ -37,7 +37,7 @@ Done when `myna check <range>` prints `ok`.
 
 ### 4. Produce the report
 
-`myna report <range>` prints the plain-text version, for pasting into an invoice email or portal. For a file: `--out invoice.html` (prints cleanly to PDF), `.md`, `.csv` or `.json`. Meetings follow the client's `meetings` setting; `--meetings collapse` puts each day's meetings on one line.
+`myna report <range>` prints the plain-text version, for pasting into an invoice email or portal. For a file: `--out invoice.html` (prints cleanly to PDF), `.md`, `.csv` or `.json`. The html page is light; `--theme dark` makes it dark, `--theme auto` follows the reader's system, and the client's `theme` setting changes the default. Meetings follow the client's `meetings` setting; `--meetings collapse` puts each day's meetings on one line.
 
 Hand over the text in a code block, or the file path. Its `Total:` line is the invoice total, so ask the user to check the invoice says the same.
 
