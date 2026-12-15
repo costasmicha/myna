@@ -169,7 +169,7 @@ claude plugin validate .
 goreleaser release --snapshot --clean        # every platform's binary, into dist/
 ```
 
-Releases are made with [changesets](https://github.com/changesets/changesets). A change users will notice comes with a changeset: run `npx changeset`, pick patch, minor or major, describe the change, and commit the file it writes. On `main`, the release workflow keeps a "version packages" pull request open; merging it bumps the version (in `package.json` and the plugin's `plugin.json`), updates `CHANGELOG.md`, tags the release and attaches every platform's build to it.
+Releases are made with [release-please](https://github.com/googleapis/release-please) from [conventional commits](https://www.conventionalcommits.org/): `fix:` makes a patch release and `feat:` a minor one (while the version is below 1.0.0, a breaking change does too), and both go in the release notes. Squash-merge pull requests so their titles become those commits. On `main`, the release workflow keeps a "chore(release): vX.Y.Z" pull request open; merging it bumps the version in the plugin's `plugin.json` and `.release-please-manifest.json`, updates `CHANGELOG.md`, tags the release and attaches every platform's build to it.
 
 The code is in `internal/myna/`:
 

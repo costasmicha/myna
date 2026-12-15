@@ -1,6 +1,6 @@
-# On every push to main: while changesets are pending, keep a "version packages" pull request
-# open. When that pull request is merged, tag the new version, create the GitHub release from
-# CHANGELOG.md, and have GoReleaser attach every platform's build to it.
+# On every push to main, release-please reads the conventional commits since the last release
+# and keeps a "chore(release): vX.Y.Z" pull request open. Merging it tags the release and
+# creates the GitHub release from CHANGELOG.md; GoReleaser then attaches every platform's build.
 name: Release
 
 on:
@@ -14,38 +14,40 @@ permissions:
   pull-requests: write
 
 jobs:
-  release:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: go test ./...
+
+  release-please:
+    needs: test
+    runs-on: ubuntu-latest
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+    steps:
+      - id: release
+        uses: googleapis/release-please-action@v5.0.3
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+  goreleaser:
+    needs: release-please
+    if: needs.release-please.outputs.release_created == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 0 # GoReleaser and `changeset tag` need the tags
+          fetch-depth: 0 # GoReleaser needs the tags
 
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
 
-      - run: go test ./...
-
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24
-          cache: npm
-
-      - run: npm ci
-
-      - id: changesets
-        uses: changesets/action@v2.1.2
-        with:
-          version-script: npm run version
-          publish-script: npm run release
-          commit-message: "chore(release): version packages"
-          pr-title: "chore(release): version packages"
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - if: steps.changesets.outputs.published == 'true'
-        uses: goreleaser/goreleaser-action@v7
+      - uses: goreleaser/goreleaser-action@v7
         with:
           distribution: goreleaser
           version: "~> v2"
