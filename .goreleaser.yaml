@@ -1,5 +1,5 @@
 # Release builds. The release workflow (.github/workflows/release.yml) runs `goreleaser release`
-# on the tag changesets just made, after the changesets action has created the GitHub release
+# on the tag release-please just made, after release-please has created the GitHub release
 # with notes from CHANGELOG.md; GoReleaser attaches the builds to it.
 version: 2
 project_name: myna
